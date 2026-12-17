@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { error } from '@sveltejs/kit';
 import { getHub } from '#lib/server/hub.ts';
+import { requireView } from '#lib/server/guard.ts';
 import { extOf } from '#lib/types.ts';
 import type { RequestHandler } from './$types';
 
@@ -53,9 +54,9 @@ const MIME: Record<string, string> = {
 	xml: 'text/plain; charset=utf-8'
 };
 
-export const GET: RequestHandler = ({ params, request, url }) => {
+export const GET: RequestHandler = ({ params, request, url, locals }) => {
 	const hub = getHub();
-	const abs = hub.resolve(params.path);
+	const abs = hub.resolve(requireView(locals.user, params.path));
 	if (!abs) error(400, 'Bad path');
 
 	let stat: fs.Stats;

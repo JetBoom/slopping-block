@@ -3,6 +3,7 @@
 	import type { FileEntry } from '#lib/types.ts';
 	import { activeClaim, fileUrl } from '#lib/types.ts';
 	import { assets } from '#lib/client/assets.svelte.ts';
+	import { session } from '#lib/client/session.svelte.ts';
 	import { now } from '#lib/client/clock.svelte.ts';
 	import { formatBytes } from '#lib/client/tree.ts';
 	import StatusButtons from './StatusButtons.svelte';
@@ -160,6 +161,8 @@
 				{file.comments.at(-1)?.text}
 			</button>
 		{/if}
-		<StatusButtons {file} onrevise={() => onrevise(file.path)} />
+		{#if session.canEdit(file.dir)}
+			<StatusButtons {file} onrevise={() => onrevise(file.path)} />
+		{/if}
 	</div>
 </article>

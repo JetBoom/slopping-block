@@ -191,7 +191,9 @@ export type ServerMessage =
 	| { type: 'file'; file: FileEntry; by?: string }
 	| { type: 'unlink'; path: string }
 	| { type: 'dir'; path: string }
-	| { type: 'unlinkDir'; path: string };
+	| { type: 'unlinkDir'; path: string }
+	/** Your permissions changed: re-fetch who you are and what you can see. */
+	| { type: 'auth' };
 
 const KINDS: Record<string, AssetKind> = {
 	glb: 'model',

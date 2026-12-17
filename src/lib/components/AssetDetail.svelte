@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Dialog } from 'bits-ui';
-	import { X, ChevronLeft, ChevronRight, Download, MessageSquare, ChevronUp, Bot, GitBranch } from '@lucide/svelte';
+	import { X, ChevronLeft, ChevronRight, Download, MessageSquare, ChevronUp, Bot, GitBranch, Eye } from '@lucide/svelte';
 	import type { FileEntry, Status } from '#lib/types.ts';
 	import { activeClaim, fileUrl, parseVersion } from '#lib/types.ts';
 	import { formatBytes, timeAgo } from '#lib/client/tree.ts';
@@ -8,6 +8,7 @@
 	import { player } from '#lib/client/audio.svelte.ts';
 	import { prefs } from '#lib/client/prefs.svelte.ts';
 	import { now } from '#lib/client/clock.svelte.ts';
+	import { session } from '#lib/client/session.svelte.ts';
 	import { loadModel } from '#lib/client/three/load.ts';
 	import StatusButtons from './StatusButtons.svelte';
 	import ReviewPanel from './ReviewPanel.svelte';
@@ -49,6 +50,8 @@
 	});
 	const audioUrl = $derived(file?.kind === 'audio' ? url : null);
 
+	const editable = $derived(file ? session.canEdit(file.dir) : false);
+
 	let panelOpen = $state(false);
 	let focusSignal = $state(0);
 	function openComments() {
@@ -77,10 +80,10 @@
 		const k = e.key.toLowerCase();
 		if (k === 'arrowright' || k === 'l') next && onnavigate(next);
 		else if (k === 'arrowleft' || k === 'h') prev && onnavigate(prev);
-		else if (k === 'k' || k === 'g' || k === '1') rate('keep');
-		else if (k === 'r' || k === 'c' || k === '2') openComments();
-		else if (k === 'b' || k === '3') rate('bad');
-		else if (k === 'x' || k === '0' || k === 'backspace') rate(null);
+		else if (editable && (k === 'k' || k === 'g' || k === '1')) rate('keep');
+		else if (editable && (k === 'r' || k === 'c' || k === '2')) openComments();
+		else if (editable && (k === 'b' || k === '3')) rate('bad');
+		else if (editable && (k === 'x' || k === '0' || k === 'backspace')) rate(null);
 		else if (k === ' ' && audioUrl) player.toggle(audioUrl);
 		else return;
 		e.preventDefault();
@@ -206,7 +209,7 @@
 							? 'max-h-[55%] border-t'
 							: 'hidden'}"
 					>
-						<ReviewPanel {file} {versions} {onnavigate} {focusSignal} />
+						<ReviewPanel {file} {versions} {onnavigate} {focusSignal} {editable} />
 					</aside>
 				</div>
 
@@ -216,7 +219,13 @@
 					ontouchend={touchend}
 				>
 					<div class="w-full md:max-w-md">
-						<StatusButtons {file} size="lg" onrate={rated} onrevise={openComments} />
+						{#if editable}
+							<StatusButtons {file} size="lg" onrate={rated} onrevise={openComments} />
+						{:else}
+							<div class="flex h-12 items-center gap-2 rounded-lg border border-zinc-800 px-3 text-sm text-zinc-400">
+								<Eye class="size-4" /> View only{#if file.status}&nbsp;· marked <span class="font-medium text-zinc-200">{file.status}</span>{/if}
+							</div>
+						{/if}
 					</div>
 					<div class="flex items-center justify-between gap-3 text-xs text-zinc-500 md:ml-auto">
 						<button
@@ -231,10 +240,12 @@
 							<ChevronUp class="size-3.5 transition {panelOpen ? 'rotate-180' : ''}" />
 						</button>
 						<span class="font-mono tabular-nums sm:hidden">{position}</span>
-						<label class="flex items-center gap-2">
-							<input type="checkbox" bind:checked={prefs.autoAdvance} class="accent-sky-500" />
-							Next after rating
-						</label>
+						{#if editable}
+							<label class="flex items-center gap-2">
+								<input type="checkbox" bind:checked={prefs.autoAdvance} class="accent-sky-500" />
+								Next after rating
+							</label>
+						{/if}
 						<span class="hidden xl:inline">
 							<kbd class="kbd">←</kbd><kbd class="kbd">→</kbd> browse · <kbd class="kbd">K</kbd> keep · <kbd class="kbd">R</kbd> revise ·
 							<kbd class="kbd">B</kbd> bad · <kbd class="kbd">X</kbd> clear

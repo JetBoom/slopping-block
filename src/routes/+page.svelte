@@ -35,6 +35,8 @@
 		type SortMode
 	} from '#lib/client/tree.ts';
 	import FolderTree from '#lib/components/FolderTree.svelte';
+	import UserMenu from '#lib/components/UserMenu.svelte';
+	import { session } from '#lib/client/session.svelte.ts';
 	import AssetCard from '#lib/components/AssetCard.svelte';
 	import AssetDetail from '#lib/components/AssetDetail.svelte';
 	import logo from '#lib/assets/logo.svg';
@@ -57,6 +59,7 @@
 	}
 
 	let drawerOpen = $state(false);
+	let userMenu = $state<ReturnType<typeof UserMenu>>();
 	let search = $state('');
 	let main = $state<HTMLElement>();
 
@@ -300,7 +303,19 @@
 						Offline
 					{/if}
 				</div>
+				<UserMenu bind:this={userMenu} />
 			</div>
+
+			{#if session.defaultPassword}
+				<div class="mx-3 mb-2 flex items-center gap-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100 md:mx-5">
+					<span class="flex-1">You're signed in with the default password. Anyone who knows it can get in.</span>
+					<button
+						type="button"
+						class="shrink-0 rounded-md bg-amber-400 px-2.5 py-1 text-xs font-semibold text-amber-950 hover:bg-amber-300"
+						onclick={() => userMenu?.openPasswordDialog()}>Change it</button
+					>
+				</div>
+			{/if}
 
 			<!-- Filters -->
 			<div class="flex flex-col gap-2 px-3 pb-2.5 md:px-5 xl:flex-row xl:items-center">
@@ -442,7 +457,10 @@
 			{:else if visible.length === 0}
 				<div class="mx-auto flex max-w-sm flex-col items-center gap-3 px-6 py-24 text-center text-zinc-400">
 					<FolderInput class="size-10 text-zinc-600" />
-					{#if counts.total === 0 && !query}
+					{#if !session.hasAccess}
+						<p class="text-zinc-200">You don't have access to any folders yet</p>
+						<p class="text-sm">Ask an admin to share a folder with <span class="font-mono text-zinc-300">{session.user?.username}</span>.</p>
+					{:else if counts.total === 0 && !query}
 						<p class="text-zinc-200">Nothing here yet</p>
 						<p class="text-sm">
 							Put files in <span class="font-mono text-zinc-300">{assets.rootName}/{dir}</span> — they'll appear here as soon as

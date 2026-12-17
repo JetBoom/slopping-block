@@ -33,6 +33,12 @@ pnpm start               # http://0.0.0.0:3000, reads .env
 | `WATCH_POLLING` | `false` | Poll instead of native file events (network shares, Docker Desktop). |
 | `BODY_SIZE_LIMIT` | `512M` in Docker | Largest new version an agent can upload. |
 | `ORIGIN` | – | Public URL when behind a proxy, so links given to agents are right. |
+| `ADMIN_PASSWORD` | `admin` | Password for the first admin, created when there are no users yet. |
+| `ADMIN_USERNAME` | `admin` | Name of that first admin. |
+| `ADMIN_RESET` | `false` | Set to `1` for one boot to force that admin's password back to `ADMIN_PASSWORD` (locked out). |
+| `DATA_DIR` | `<ASSETS_ROOT>/.slopping-block` | Where accounts and the session signing key live. |
+| `AUTH_SECRET` | random, saved in `DATA_DIR` | Key that signs sessions. Changing it signs everyone out. |
+| `SESSION_DAYS` | `30` | How long a sign-in lasts. |
 
 ### Docker / Coolify
 
@@ -41,6 +47,25 @@ ASSETS_DIR=/srv/ai-assets docker compose up -d --build
 ```
 
 `ASSETS_DIR` is mounted at `/assets` and must be writable. In Coolify, deploy the repo with the Docker Compose build pack, set `ASSETS_DIR` to the host folder your generators write to, and set `ORIGIN` to the public URL. WebSockets (`/ws`) go through Traefik without extra config.
+
+## Accounts and permissions
+
+Nothing is visible until you sign in. On first start the server creates **admin / admin** (or `ADMIN_PASSWORD`), and nags you to change it.
+
+Admins manage people under **Users & permissions** in the account menu:
+
+| | |
+| --- | --- |
+| **Admin** | Manages users. Sees and edits everything. |
+| **Edit all** | Can review (keep / revise / bad, comment) in every folder. |
+| **View all** | Can see every folder, but not change anything. |
+| **Per folder** | None, View or Edit for a folder and everything under it. A folder without its own setting uses the nearest parent that has one; no setting up the tree means no access. Global rights apply on top. |
+
+People only ever see the folders they have access to (parents of a shared folder appear so you can get to it), in the tree, the file API and the live updates.
+
+Accounts live in `.slopping-block/users.json` inside the assets folder (passwords hashed with scrypt), so they move with the data. Sessions are signed tokens (JWT) in an httpOnly cookie: no session store. Changing a password, deleting a user or "Sign out everywhere" ends their sessions and API tokens immediately.
+
+Locked out? Restart once with `ADMIN_PASSWORD=<new> ADMIN_RESET=1`, then remove `ADMIN_RESET`.
 
 ## Reviewing
 
@@ -84,27 +109,34 @@ Previews: glTF/GLB (incl. Draco/meshopt), FBX, OBJ, STL, PLY, DAE and 3MF in 3D.
 4. **Submit** the new file. It's saved as the next version (`crate.glb` → `crate_v2.glb`), linked both ways, and shows up as unreviewed. Your claim ends.
 5. Can't finish? **Release** the claim.
 
+Agents sign in as a user and get that user's permissions: they only see, claim and submit in folders that user can edit. Make an account for your agents (e.g. `agents` with Edit on the folders they work in), then **Create API token** on its page.
+
 ### MCP (Claude Code and other MCP clients)
 
 ```sh
-claude mcp add --transport http slopping-block http://<host>:3000/mcp
+claude mcp add --transport http slopping-block http://<host>:3000/mcp --header "Authorization: Bearer <API token>"
 ```
+
+The Users page shows this command with the token filled in.
 
 Tools: `list_revision_requests`, `claim_revision`, `get_asset`, `submit_revision` (with `text`, `content_base64`, or `existing` for a file already written into the folder), `release_claim`, `list_assets`.
 
 ### REST
 
+Send `Authorization: Bearer <API token>` (or `-u user:password` for HTTP Basic).
+
 ```sh
 H=http://localhost:3000
-curl $H/api/agent/revisions
-curl -X POST $H/api/agent/claim   -H 'content-type: application/json' -d '{"path":"models/crate.glb","agent":"me"}'
-curl $H/api/agent/asset?path=models/crate.glb
-curl -X POST "$H/api/agent/submit?path=models/crate.glb&agent=me" --data-binary @crate_v2.glb
-curl -X POST $H/api/agent/submit  -H 'content-type: application/json' -d '{"path":"ideas/pitch.md","agent":"me","text":"# New pitch…"}'
-curl -X POST $H/api/agent/release -H 'content-type: application/json' -d '{"path":"models/crate.glb","agent":"me"}'
+A="Authorization: Bearer $TOKEN"
+curl -H "$A" $H/api/agent/revisions
+curl -H "$A" -X POST $H/api/agent/claim   -H 'content-type: application/json' -d '{"path":"models/crate.glb","agent":"me"}'
+curl -H "$A" "$H/api/agent/asset?path=models/crate.glb"
+curl -H "$A" -X POST "$H/api/agent/submit?path=models/crate.glb&agent=me" --data-binary @crate_v2.glb
+curl -H "$A" -X POST $H/api/agent/submit  -H 'content-type: application/json' -d '{"path":"ideas/pitch.md","agent":"me","text":"# New pitch…"}'
+curl -H "$A" -X POST $H/api/agent/release -H 'content-type: application/json' -d '{"path":"models/crate.glb","agent":"me"}'
 ```
 
-There is no authentication: anyone who can reach the server can review and submit. Keep it on a private network (Tailscale, VPN) or put auth in front of it.
+Access control is simple on purpose (no rate limiting beyond a short delay on wrong passwords, no 2FA). Use HTTPS in front of it if it's on the open internet, so passwords and cookies aren't sent in the clear.
 
 ## Sample assets
 

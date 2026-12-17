@@ -15,6 +15,8 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { watch, type FSWatcher } from 'chokidar';
 import { WebSocketServer, WebSocket } from 'ws';
+import { canEdit, canView, dirOf, dirVisible } from '../permissions.ts';
+import { getAuth, readCookie, SESSION_COOKIE, type UserRecord } from './auth.ts';
 import {
 	activeClaim,
 	assetNameFromMarker,
@@ -72,6 +74,8 @@ export class Hub {
 	private watcher: FSWatcher;
 	private wss: WebSocketServer;
 	private alive = new WeakMap<WebSocket, boolean>();
+	/** Which user each socket belongs to. Permissions are looked up fresh per message. */
+	private socketUser = new Map<WebSocket, string>();
 	private heartbeat: NodeJS.Timeout;
 
 	constructor(root: string) {
@@ -110,12 +114,16 @@ export class Hub {
 			});
 
 		this.wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
-		this.wss.on('connection', (ws) => {
+		this.wss.on('connection', (ws: WebSocket, _req: IncomingMessage, userId: string) => {
 			this.alive.set(ws, true);
+			this.socketUser.set(ws, userId);
 			ws.on('pong', () => this.alive.set(ws, true));
-			ws.on('close', () => this.broadcastPresence());
+			ws.on('close', () => {
+				this.socketUser.delete(ws);
+				this.broadcastPresence();
+			});
 			ws.on('error', () => ws.terminate());
-			ws.on('message', (data) => {
+			ws.on('message', (data: unknown) => {
 				// The only client message is a keepalive; changes go through the HTTP API.
 				if (String(data) === 'ping') ws.send('pong');
 			});
@@ -136,6 +144,15 @@ export class Hub {
 			}
 		}, 25_000);
 		this.heartbeat.unref();
+
+		// Permission changes apply to open pages at once; revoked users are cut off.
+		getAuth().on(({ userId, kind }) => {
+			for (const [ws, id] of this.socketUser) {
+				if (id !== userId) continue;
+				if (kind === 'revoked') ws.close(4001, 'signed out');
+				else this.send(ws, { type: 'auth' });
+			}
+		});
 	}
 
 	// ── paths ────────────────────────────────────────────────────────────
@@ -144,9 +161,13 @@ export class Hub {
 		return toPosix(path.relative(this.root, abs));
 	}
 
-	/** Resolve a root-relative path, refusing anything that escapes the root. */
+	/**
+	 * Resolve a root-relative path, refusing anything that escapes the root or
+	 * touches a hidden file or folder (markers, .slopping-block/users.json, …).
+	 */
 	resolve(relPath: string): string | null {
 		const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+		if (clean.split('/').some((seg) => seg.startsWith('.'))) return null;
 		const abs = path.resolve(this.root, clean);
 		const back = path.relative(this.root, abs);
 		if (back.startsWith('..') || path.isAbsolute(back)) return null;
@@ -334,12 +355,13 @@ export class Hub {
 
 	// ── reads ───────────────────────────────────────────────────────────
 
-	snapshot(): TreeSnapshot {
+	/** Everything this user may see. */
+	snapshot(user: UserRecord): TreeSnapshot {
 		return {
 			rootName: this.rootName,
 			ready: this.ready,
-			dirs: [...this.dirs],
-			files: [...this.files.values()]
+			dirs: [...this.dirs].filter((d) => dirVisible(user, d)),
+			files: [...this.files.values()].filter((f) => canView(user, f.dir))
 		};
 	}
 
@@ -415,9 +437,9 @@ export class Hub {
 	// ── agent actions ───────────────────────────────────────────────────
 
 	/** Revision requests waiting for an agent (unclaimed, or the claim ran out). */
-	openRevisions(includeClaimed = false) {
+	openRevisions(user: UserRecord, includeClaimed = false) {
 		return [...this.files.values()].filter(
-			(f) => f.status === 'revise' && !f.revisedAs && (includeClaimed || !activeClaim(f))
+			(f) => f.status === 'revise' && !f.revisedAs && canEdit(user, f.dir) && (includeClaimed || !activeClaim(f))
 		);
 	}
 
@@ -523,8 +545,42 @@ export class Hub {
 
 	// ── WebSocket ───────────────────────────────────────────────────────
 
+	/** Accept a WebSocket only from a signed-in user on this site. */
 	handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
-		this.wss.handleUpgrade(req, socket, head, (ws) => this.wss.emit('connection', ws, req));
+		const origin = req.headers.origin;
+		let sameSite = true;
+		try {
+			if (origin) sameSite = new URL(origin).host === req.headers.host;
+		} catch {
+			sameSite = false;
+		}
+		const user = getAuth().authenticate(
+			(req.headers.authorization as string | undefined) ?? null,
+			readCookie(req.headers.cookie, SESSION_COOKIE)
+		);
+		if (!user || !sameSite) {
+			socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+			socket.destroy();
+			return;
+		}
+		this.wss.handleUpgrade(req, socket, head, (ws) => this.wss.emit('connection', ws, req, user.id));
+	}
+
+	/** May this socket's user see this message? */
+	private allowed(ws: WebSocket, msg: ServerMessage) {
+		if (msg.type !== 'file' && msg.type !== 'unlink' && msg.type !== 'dir' && msg.type !== 'unlinkDir') return true;
+		const id = this.socketUser.get(ws);
+		const user = id ? getAuth().get(id) : null;
+		if (!user) return false;
+		switch (msg.type) {
+			case 'file':
+				return canView(user, msg.file.dir);
+			case 'unlink':
+				return canView(user, dirOf(msg.path));
+			case 'dir':
+			case 'unlinkDir':
+				return dirVisible(user, msg.path);
+		}
 	}
 
 	private send(ws: WebSocket, msg: ServerMessage) {
@@ -533,7 +589,9 @@ export class Hub {
 
 	broadcast(msg: ServerMessage) {
 		const data = JSON.stringify(msg);
-		for (const ws of this.wss.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+		for (const ws of this.wss.clients) {
+			if (ws.readyState === WebSocket.OPEN && this.allowed(ws, msg)) ws.send(data);
+		}
 	}
 
 	private broadcastPresence() {

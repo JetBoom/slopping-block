@@ -9,6 +9,8 @@ import { getHub, HubError } from '#lib/server/hub.ts';
 import { AGENT_GUIDE, decodeContent, describe } from '#lib/server/agent.ts';
 import { inFolderPath } from '#lib/server/util.ts';
 import { normalizeStatus } from '#lib/types.ts';
+import { canEdit, canView, dirOf } from '#lib/permissions.ts';
+import type { UserRecord } from '#lib/server/auth.ts';
 import type { RequestHandler } from './$types';
 
 const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -99,7 +101,7 @@ const TOOLS = [
 
 type Args = Record<string, unknown>;
 
-async function callTool(name: string, args: Args, origin: string): Promise<unknown> {
+async function callTool(name: string, args: Args, origin: string, user: UserRecord): Promise<unknown> {
 	const hub = getHub();
 	const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : undefined);
 	const need = (k: string) => {
@@ -107,17 +109,27 @@ async function callTool(name: string, args: Args, origin: string): Promise<unkno
 		if (!v) throw new HubError(400, `${k} is required`);
 		return v;
 	};
+	/** Normalized asset path the user may see (and, with edit, change). */
+	const asset = (k: string, edit = false) => {
+		const parts = need(k).replace(/\\/g, '/').split('/').filter(Boolean);
+		const p = parts.join('/');
+		if (!parts.length || parts.some((x) => x.startsWith('.')) || !canView(user, dirOf(p))) {
+			throw new HubError(404, `No such asset: ${need(k)}`);
+		}
+		if (edit && !canEdit(user, dirOf(p))) throw new HubError(403, `Your account can view ${p} but not change it`);
+		return p;
+	};
 
 	switch (name) {
 		case 'list_revision_requests': {
 			const list = hub
-				.openRevisions(args.include_claimed === true)
+				.openRevisions(user, args.include_claimed === true)
 				.sort((a, b) => (a.statusAt ?? 0) - (b.statusAt ?? 0))
 				.map((f) => describe(hub, f, origin));
 			return { count: list.length, revisions: list };
 		}
 		case 'get_asset': {
-			const p = need('path').replace(/^\/+/, '');
+			const p = asset('path');
 			const f = hub.getFile(p);
 			if (!f) throw new HubError(404, `No such asset: ${p}`);
 			return describe(hub, f, origin);
@@ -129,7 +141,7 @@ async function callTool(name: string, args: Args, origin: string): Promise<unkno
 			const status = wanted && wanted !== 'unreviewed' ? normalizeStatus(wanted) : null;
 			const list = hub
 				.listFiles()
-				.filter((f) => inFolderPath(f.dir, folder, recursive))
+				.filter((f) => inFolderPath(f.dir, folder, recursive) && canView(user, f.dir))
 				.filter((f) => !wanted || (wanted === 'unreviewed' ? !f.status : f.status === status))
 				.sort((a, b) => a.path.localeCompare(b.path))
 				.map((f) => ({
@@ -143,11 +155,11 @@ async function callTool(name: string, args: Args, origin: string): Promise<unkno
 			return { count: list.length, assets: list };
 		}
 		case 'claim_revision': {
-			const f = await hub.claim(need('path'), need('agent'), Number(args.minutes) || undefined);
+			const f = await hub.claim(asset('path', true), need('agent'), Number(args.minutes) || undefined);
 			return { claimed: true, ...describe(hub, f, origin) };
 		}
 		case 'submit_revision': {
-			const res = await hub.submitRevision(need('path'), need('agent'), {
+			const res = await hub.submitRevision(asset('path', true), need('agent'), {
 				content: decodeContent(args),
 				existing: str('existing'),
 				fileName: str('file_name'),
@@ -160,7 +172,7 @@ async function callTool(name: string, args: Args, origin: string): Promise<unkno
 			};
 		}
 		case 'release_claim': {
-			const f = await hub.release(need('path'), need('agent'));
+			const f = await hub.release(asset('path', true), need('agent'));
 			return { released: true, path: f.path };
 		}
 		default:
@@ -184,7 +196,7 @@ interface RpcRequest {
 	params?: Record<string, unknown>;
 }
 
-async function handle(msg: RpcRequest, origin: string) {
+async function handle(msg: RpcRequest, origin: string, user: UserRecord) {
 	const isRequest = msg && typeof msg === 'object' && 'id' in msg && msg.id !== undefined;
 	if (!isRequest) return null; // notifications (e.g. notifications/initialized) get no reply
 	const id = msg.id ?? null;
@@ -211,7 +223,7 @@ async function handle(msg: RpcRequest, origin: string) {
 				const name = String(msg.params?.name ?? '');
 				const args = (msg.params?.arguments ?? {}) as Args;
 				try {
-					const out = await callTool(name, args, origin);
+					const out = await callTool(name, args, origin, user);
 					return {
 						jsonrpc: '2.0',
 						id,
@@ -235,7 +247,8 @@ async function handle(msg: RpcRequest, origin: string) {
 	}
 }
 
-export const POST: RequestHandler = async ({ request, url }) => {
+export const POST: RequestHandler = async ({ request, url, locals }) => {
+	const user = locals.user!; // hooks.server.ts already turned away anyone not signed in
 	let body: unknown;
 	try {
 		body = await request.json();
@@ -243,10 +256,10 @@ export const POST: RequestHandler = async ({ request, url }) => {
 		return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400 });
 	}
 	if (Array.isArray(body)) {
-		const out = (await Promise.all(body.map((m) => handle(m, url.origin)))).filter(Boolean);
+		const out = (await Promise.all(body.map((m) => handle(m, url.origin, user)))).filter(Boolean);
 		return out.length ? json(out) : new Response(null, { status: 202 });
 	}
-	const res = await handle(body as RpcRequest, url.origin);
+	const res = await handle(body as RpcRequest, url.origin, user);
 	return res ? json(res) : new Response(null, { status: 202 });
 };
 

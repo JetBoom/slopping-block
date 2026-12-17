@@ -1,6 +1,7 @@
 // Browser-side mirror of the server's index, kept live over the WebSocket.
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { FileEntry, ServerMessage, Status, TreeSnapshot } from '#lib/types.ts';
+import { session } from './session.svelte.ts';
 
 /** Identifies this tab so we can tell our own status changes from other people's. */
 const CLIENT_ID = Math.random().toString(36).slice(2, 10);
@@ -21,24 +22,51 @@ class AssetStore {
 	private retry = 0;
 	private started = false;
 	private pingTimer: ReturnType<typeof setInterval> | undefined;
+	private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+	private onVisible = () => {
+		// Phones suspend sockets in the background; reconnect as soon as we're visible again.
+		if (this.started && document.visibilityState === 'visible' && this.ws?.readyState !== WebSocket.OPEN) {
+			this.retry = 0;
+			this.connect();
+		}
+	};
 
 	start() {
 		if (this.started) return;
 		this.started = true;
 		void this.load();
 		this.connect();
-		// Phones suspend sockets in the background; reconnect as soon as we're visible again.
-		document.addEventListener('visibilitychange', () => {
-			if (document.visibilityState === 'visible' && this.ws?.readyState !== WebSocket.OPEN) {
-				this.retry = 0;
-				this.connect();
-			}
-		});
+		document.addEventListener('visibilitychange', this.onVisible);
+	}
+
+	/** Signed out: drop the connection and everything we were shown. */
+	stop() {
+		if (!this.started) return;
+		this.started = false;
+		document.removeEventListener('visibilitychange', this.onVisible);
+		clearTimeout(this.retryTimer);
+		clearInterval(this.pingTimer);
+		const ws = this.ws;
+		this.ws = null;
+		ws?.close();
+		this.files.clear();
+		this.dirs.clear();
+		this.arrived.clear();
+		this.remoteChanges.clear();
+		this.loaded = false;
+		this.connected = false;
+		this.viewers = 0;
 	}
 
 	async load() {
 		const res = await fetch('/api/tree', { cache: 'no-store' });
+		if (res.status === 401) {
+			session.signedOut();
+			return;
+		}
 		if (!res.ok) throw new Error(`tree: ${res.status}`);
+		if (!this.started) return;
 		const snap: TreeSnapshot = await res.json();
 		this.rootName = snap.rootName;
 
@@ -79,12 +107,15 @@ class AssetStore {
 				console.warn('bad message', e);
 			}
 		};
-		ws.onclose = () => {
+		ws.onclose = async (ev) => {
 			if (this.ws !== ws) return;
 			this.connected = false;
 			clearInterval(this.pingTimer);
+			// Refused or kicked (signed out elsewhere, password changed)? Check before retrying.
+			if (ev.code === 4001 || ev.code === 1006) await session.check();
+			if (!this.started || session.status !== 'in') return;
 			const delay = Math.min(10_000, 500 * 2 ** this.retry++);
-			setTimeout(() => this.connect(), delay);
+			this.retryTimer = setTimeout(() => this.connect(), delay);
 		};
 		ws.onerror = () => ws.close();
 	}
@@ -97,6 +128,10 @@ class AssetStore {
 				break;
 			case 'ready':
 				void this.load();
+				break;
+			case 'auth':
+				// An admin changed what we may see or do.
+				void session.check().then(() => this.load());
 				break;
 			case 'file': {
 				const prev = this.files.get(msg.file.path);
@@ -142,7 +177,11 @@ class AssetStore {
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ ...body, by: CLIENT_ID })
 			});
-			if (!res.ok) throw new Error((await res.text()) || res.statusText);
+			if (res.status === 401) {
+				session.signedOut();
+				return false;
+			}
+			if (!res.ok) throw new Error((await res.json().catch(() => null))?.message || res.statusText);
 			const updated = (await res.json().catch(() => null)) as FileEntry | null;
 			if (updated?.path === path) this.files.set(path, updated);
 			return true;
@@ -170,7 +209,7 @@ class AssetStore {
 	async addComment(path: string, text: string) {
 		const f = this.files.get(path);
 		if (!f || !text.trim()) return false;
-		const author = localStorage.getItem('aal:name') || undefined;
+		const author = session.user?.username;
 		this.files.set(path, {
 			...f,
 			status: 'revise',
@@ -178,7 +217,7 @@ class AssetStore {
 			revisedAs: null,
 			comments: [...f.comments, { text: text.trim(), at: Date.now(), ...(author ? { by: author } : {}) }]
 		});
-		return this.send('POST', '/api/comment', { path, text, author }, path, f);
+		return this.send('POST', '/api/comment', { path, text }, path, f);
 	}
 
 	async deleteComment(path: string, at: number) {

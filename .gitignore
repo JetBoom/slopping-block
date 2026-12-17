@@ -31,3 +31,6 @@ samples/**/.*.status
 
 # Local Claude settings
 .claude/settings.local.json
+
+# Accounts and the session signing key (live inside the assets folder)
+.slopping-block/

@@ -9,6 +9,8 @@ services:
       ASSETS_ROOT: /assets
       # Set to true if new files don't show up live (network shares, Docker Desktop on Windows/macOS).
       WATCH_POLLING: ${WATCH_POLLING:-false}
+      # Password for the first admin account (only used when there are no users yet).
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       # Largest file an agent may upload as a new version.
       BODY_SIZE_LIMIT: ${BODY_SIZE_LIMIT:-512M}
       # Behind a proxy (Coolify sets one up), uncomment so download links handed to agents use the public URL:

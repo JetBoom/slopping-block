@@ -5,12 +5,14 @@
 	import { assets } from '#lib/client/assets.svelte.ts';
 	import { timeAgo } from '#lib/client/tree.ts';
 	import { now } from '#lib/client/clock.svelte.ts';
+	import { session } from '#lib/client/session.svelte.ts';
 
 	let {
 		file,
 		versions,
 		onnavigate,
-		focusSignal = 0
+		focusSignal = 0,
+		editable
 	}: {
 		file: FileEntry;
 		/** Every version of this asset (including it), oldest first. */
@@ -18,18 +20,16 @@
 		onnavigate: (path: string) => void;
 		/** Bump to focus the comment box. */
 		focusSignal?: number;
+		/** The signed-in user may change this asset. */
+		editable: boolean;
 	} = $props();
 
 	let text = $state('');
 	let sending = $state(false);
 	let box = $state<HTMLTextAreaElement>();
-	let name = $state(typeof localStorage !== 'undefined' ? (localStorage.getItem('aal:name') ?? '') : '');
 
 	$effect(() => {
 		if (focusSignal) box?.focus();
-	});
-	$effect(() => {
-		localStorage.setItem('aal:name', name.trim());
 	});
 
 	const claim = $derived(activeClaim(file, now.value));
@@ -109,7 +109,7 @@
 				<div><span class="font-semibold">{claim.by}</span> is making the next version</div>
 				<div class="text-violet-300/70">started {timeAgo(claim.at)} · claim expires in {until(claim.expiresAt)}</div>
 			</div>
-			<button
+			{#if editable}<button
 				type="button"
 				class="grid size-6 shrink-0 place-items-center rounded text-violet-300/70 hover:bg-violet-500/20 hover:text-white"
 				title="Release the claim so another agent can pick this up"
@@ -117,7 +117,7 @@
 				onclick={() => assets.releaseClaim(file.path)}
 			>
 				<X class="size-3.5" />
-			</button>
+			</button>{/if}
 		</div>
 	{:else if file.status === 'revise' && !file.revisedAs}
 		<div class="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
@@ -134,22 +134,24 @@
 				<div class="mb-1 flex items-center gap-2 text-[11px] text-zinc-500">
 					<span class="font-medium text-zinc-400">{c.by ?? 'Reviewer'}</span>
 					<span>{timeAgo(c.at)}</span>
-					<button
+					{#if editable}<button
 						type="button"
 						class="ml-auto grid size-6 place-items-center rounded text-zinc-600 hover:bg-zinc-800 hover:text-rose-300 md:opacity-0 md:group-hover:opacity-100"
 						aria-label="Delete comment"
 						onclick={() => confirm('Delete this comment?') && assets.deleteComment(file.path, c.at)}
 					>
 						<Trash2 class="size-3.5" />
-					</button>
+					</button>{/if}
 				</div>
 				<p class="text-sm whitespace-pre-wrap text-zinc-200">{c.text}</p>
 			</div>
 		{:else}
-			<p class="text-xs text-zinc-600">No comments. Describe what to change and it goes to the revision queue for an agent to pick up.</p>
+			<p class="text-xs text-zinc-600">
+				{editable ? 'No comments. Describe what to change and it goes to the revision queue for an agent to pick up.' : 'No comments.'}
+			</p>
 		{/each}
 
-		<form
+		{#if editable}<form
 			class="flex flex-col gap-2"
 			onsubmit={(e) => {
 				e.preventDefault();
@@ -173,12 +175,8 @@
 					}
 				}}
 			></textarea>
-			<div class="flex items-center gap-2">
-				<input
-					bind:value={name}
-					placeholder="Your name (optional)"
-					class="h-9 min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
-				/>
+			<div class="flex items-center justify-end gap-2">
+				<span class="mr-auto text-xs text-zinc-600">as {session.user?.username}</span>
 				<button
 					type="submit"
 					disabled={!text.trim() || sending}
@@ -187,6 +185,6 @@
 					<Send class="size-4" /> Request revision
 				</button>
 			</div>
-		</form>
+		</form>{/if}
 	</section>
 </div>
